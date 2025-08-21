@@ -32,9 +32,10 @@ const (
 
 // NamenodeConnection represents an open connection to a namenode.
 type NamenodeConnection struct {
-	ClientID   []byte
-	ClientName string
-	User       string
+	ClientID      []byte
+	ClientName    string
+	User          string
+	EffectiveUser string
 
 	currentRequestID int32
 
@@ -61,6 +62,9 @@ type NamenodeConnectionOptions struct {
 	// unless kerberos authentication is enabled, in which case it is overridden
 	// by the username set in KerberosClient.
 	User string
+	// EffectiveUser can be optionally specified. It is usable for
+	// impersonation, when kerberos is enabled.
+	EffectiveUser string
 	// DialFunc is used to connect to the namenodes. If nil, then
 	// (&net.Dialer{}).DialContext is used.
 	DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -106,10 +110,10 @@ func NewNamenodeConnection(options NamenodeConnectionOptions) (*NamenodeConnecti
 	// "globally unique" ID) and as the "client name" in various requests.
 	clientId := newClientID()
 	c := &NamenodeConnection{
-		ClientID:   clientId,
-		ClientName: "go-hdfs-" + string(clientId),
-		User:       user,
-
+		ClientID:                     clientId,
+		ClientName:                   "go-hdfs-" + string(clientId),
+		User:                         user,
+		EffectiveUser:                options.EffectiveUser,
 		kerberosClient:               options.KerberosClient,
 		kerberosServicePrincipleName: options.KerberosServicePrincipleName,
 		kerberosRealm:                realm,
@@ -232,8 +236,8 @@ func (c *NamenodeConnection) Execute(method string, req proto.Message, resp prot
 // |  Auth protocol, 1 byte (Auth method None = 0x00)          |
 // +-----------------------------------------------------------+
 //
-//  If the auth protocol is something other than 'none', the authentication
-//  handshake happens here. Otherwise, everything can be sent as one packet.
+//	If the auth protocol is something other than 'none', the authentication
+//	handshake happens here. Otherwise, everything can be sent as one packet.
 //
 // +-----------------------------------------------------------+
 // |  uint32 length of the next two parts                      |
@@ -248,6 +252,11 @@ func (c *NamenodeConnection) doNamenodeHandshake() error {
 	if c.kerberosClient != nil {
 		authProtocol = saslAuthProtocol
 		kerberos = true
+	}
+
+	user := c.User
+	if c.EffectiveUser != "" {
+		user = c.EffectiveUser
 	}
 
 	rpcHeader := []byte{
@@ -268,7 +277,7 @@ func (c *NamenodeConnection) doNamenodeHandshake() error {
 	}
 
 	rrh := newRPCRequestHeader(handshakeCallID, c.ClientID)
-	cc := newConnectionContext(c.User, c.kerberosRealm)
+	cc := newConnectionContext(user, c.kerberosRealm)
 	packet, err := makeRPCPacket(rrh, cc)
 	if err != nil {
 		return err
